@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Realtime Voice Test</title>
+  <style>
+    body { font-family: Arial, sans-serif; padding: 20px; }
+    #output {
+      margin-top: 20px;
+      padding: 10px;
+      border: 1px solid #ccc;
+      height: 220px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      background: #fafafa;
+    }
+  </style>
+</head>
+<body>
+  <h2>Realtime Voice Test</h2>
+  <button id="start">Start Mic</button>
+  <button id="stop">Stop</button>
+
+  <div id="output"></div>
+
+  <script>
+    let ws = null;
+    let audioContext = null;
+    let processor = null;
+    let source = null;
+    let stream = null;
+    let stopRequested = false;
+    let isRunning = false;
+
+    const output = document.getElementById("output");
+
+    function log(msg) {
+      output.textContent += msg + "\n";
+      output.scrollTop = output.scrollHeight;
+      console.log(msg);
+    }
+
+    async function ensureAudioRunning() {
+      if (audioContext && audioContext.state !== "running") {
+        await audioContext.resume();
+      }
+    }
+
+    document.getElementById("start").onclick = async () => {
+      if (isRunning) return;
+      isRunning = true;
+      stopRequested = false;
+
+      log("[starting]");
+
+      // WebSocket
+      ws = new WebSocket("ws://localhost:8001/ws");
+      ws.binaryType = "arraybuffer";
+
+      ws.onopen = () => log("[ws connected]");
+      ws.onmessage = (e) => log(e.data);
+      ws.onerror = () => log("[ws error]");
+      ws.onclose = () => log("[ws closed]");
+
+      // Audio
+      audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 44100 });
+      await ensureAudioRunning();
+
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      source = audioContext.createMediaStreamSource(stream);
+
+      processor = audioContext.createScriptProcessor(4096, 1, 1);
+
+      // IMPORTANT: Chrome requires a destination connection to keep the graph alive
+      source.connect(processor);
+      processor.connect(audioContext.destination);
+
+      processor.onaudioprocess = async (e) => {
+        if (stopRequested) return;
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+
+        await ensureAudioRunning();
+
+        const input = e.inputBuffer.getChannelData(0);
+        ws.send(new Float32Array(input));
+      };
+    };
+
+    document.getElementById("stop").onclick = () => {
+      if (!isRunning) {
+        log("[not running, nothing to stop]");
+        return;
+      }
+      
+      log("[stopping]");
+      stopRequested = true;
+
+      // 1. Stop audio callbacks FIRST - prevents new audio from being sent
+      if (processor) {
+        processor.onaudioprocess = null;
+        try { 
+          processor.disconnect(); 
+        } catch (e) {
+          console.error("processor disconnect error:", e);
+        }
+        processor = null;
+      }
+
+      if (source) {
+        try { 
+          source.disconnect(); 
+        } catch (e) {
+          console.error("source disconnect error:", e);
+        }
+        source = null;
+      }
+
+      // 2. Stop mic hardware
+      if (stream) {
+        stream.getTracks().forEach(t => {
+          t.stop();
+          log(`[stopped ${t.kind} track]`);
+        });
+        stream = null;
+      }
+
+      // 3. Send STOP message to server - do this BEFORE closing
+      let stopSent = false;
+      if (ws) {
+        const wsState = ws.readyState;
+        log(`[ws state: ${wsState} (OPEN=1)]`);
+        
+        if (wsState === WebSocket.OPEN) {
+          try {
+            const stopMsg = JSON.stringify({ type: "STOP" });
+            ws.send(stopMsg);
+            stopSent = true;
+            log(`[sent STOP message: ${stopMsg}]`);
+            console.log("STOP message sent to server:", stopMsg);
+          } catch (e) {
+            log(`[error sending STOP: ${e.message}]`);
+            console.error("Failed to send STOP message:", e);
+          }
+        } else {
+          log(`[ws not open (state: ${wsState}), cannot send STOP]`);
+        }
+      } else {
+        log("[no websocket to send STOP]");
+      }
+
+      // 4. Close audio context
+      if (audioContext && audioContext.state !== "closed") {
+        audioContext.close().then(() => {
+          log("[audio context closed]");
+        }).catch((e) => {
+          console.error("audio context close error:", e);
+        });
+        audioContext = null;
+      }
+
+      // 5. Close websocket after ensuring STOP was sent
+      if (ws) {
+        // Give a small delay to ensure STOP message is sent before closing
+        const closeDelay = stopSent ? 100 : 0;
+        setTimeout(() => {
+          if (ws) {
+            const finalState = ws.readyState;
+            if (finalState === WebSocket.OPEN || finalState === WebSocket.CONNECTING) {
+              try {
+                ws.close(1000, "client stop");
+                log("[websocket close() called]");
+              } catch (e) {
+                console.error("websocket close error:", e);
+              }
+            } else {
+              log(`[ws already closing/closed (state: ${finalState})]`);
+            }
+            ws = null;
+          }
+        }, closeDelay);
+      }
+
+      isRunning = false;
+      log("[stop sequence complete]");
+    };
+  </script>
+</body>
+</html>

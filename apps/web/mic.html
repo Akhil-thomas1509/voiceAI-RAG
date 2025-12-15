@@ -58,7 +58,57 @@
       ws.binaryType = "arraybuffer";
 
       ws.onopen = () => log("[ws connected]");
-      ws.onmessage = (e) => log(e.data);
+      ws.onmessage = (e) => {
+        let data;
+        try {
+          data = JSON.parse(e.data);
+        } catch {
+          // fallback for plain-text messages
+          log(e.data);
+          return;
+        }
+
+        if (data.type === "status") {
+          log(`[server] ${data.text}`);
+        }
+
+        if (data.type === "transcript") {
+          log(`user: ${data.text}`);
+        }
+
+        if (data.type === "final_transcript") {
+          log(`USER FINAL: ${data.text}`);
+        }
+        if (data.type === "agent_start") {
+          log("ASSISTANT:");
+        }
+
+        if (data.type === "agent_token") {
+          output.textContent += data.text;
+          output.scrollTop = output.scrollHeight;
+        }
+
+        if (data.type === "agent_done") {
+          output.textContent += "\n";
+          log("[assistant complete]");
+
+          // close socket only after streaming completes
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.close(1000, "agent stream complete");
+            log("[websocket close() called after agent_done]");
+          }
+        }
+
+        if (data.type === "agent_answer") {
+          log(`ASSISTANT: ${data.text}`);
+
+          // Close websocket ONLY after agent response is received
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.close(1000, "agent response complete");
+            log("[websocket close() called after agent_answer]");
+          }
+        }
+      };
       ws.onerror = () => log("[ws error]");
       ws.onclose = () => log("[ws closed]");
 
@@ -158,27 +208,8 @@
         audioContext = null;
       }
 
-      // 5. Close websocket after ensuring STOP was sent
-      if (ws) {
-        // Give a small delay to ensure STOP message is sent before closing
-        const closeDelay = stopSent ? 100 : 0;
-        setTimeout(() => {
-          if (ws) {
-            const finalState = ws.readyState;
-            if (finalState === WebSocket.OPEN || finalState === WebSocket.CONNECTING) {
-              try {
-                ws.close(1000, "client stop");
-                log("[websocket close() called]");
-              } catch (e) {
-                console.error("websocket close error:", e);
-              }
-            } else {
-              log(`[ws already closing/closed (state: ${finalState})]`);
-            }
-            ws = null;
-          }
-        }, closeDelay);
-      }
+      // 5. Do NOT close websocket here
+      // The server will respond with agent_answer, and we close after that
 
       isRunning = false;
       log("[stop sequence complete]");

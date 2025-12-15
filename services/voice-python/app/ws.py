@@ -3,11 +3,23 @@ import numpy as np
 import tempfile
 import soundfile as sf
 from openai import OpenAI
+from app.agents import agent
 from app.config import settings
 import os
 from dotenv import load_dotenv
 from pathlib import Path
 import json
+
+JUNK_PHRASES = {
+    "thanks for watching",
+    "thank you for watching",
+    "you",
+}
+
+
+def is_junk(text: str) -> bool:
+    t = text.lower().strip()
+    return t in JUNK_PHRASES or len(t) < 4
 
 # Load .env file from services/voice-python directory
 env_path = Path(__file__).parent.parent / ".env"
@@ -29,6 +41,7 @@ async def websocket_handler(ws: WebSocket):
     await ws.accept()
     print("client connected")
 
+
     # Immediate smoke-test message so the browser UI can prove it receives WS text frames
     try:
         await ws.send_text("[server] connected")
@@ -38,6 +51,7 @@ async def websocket_handler(ws: WebSocket):
     audio_buffer = []
     sample_rate = 44100  # browser default
     stop_requested = False
+    final_transcript_parts = []
 
     conversation = [
         {
@@ -79,6 +93,9 @@ async def websocket_handler(ws: WebSocket):
                         if stop_requested:
                             break
                         
+                        if is_junk(user_text):
+                            continue
+                        
                         print("user (text):", user_text)
                         try:
                             await ws.send_text(f"USER: {user_text}")
@@ -90,24 +107,9 @@ async def websocket_handler(ws: WebSocket):
                             "content": user_text,
                         })
 
-                        response = client.chat.completions.create(
-                            model="gpt-4o-mini",
-                            messages=conversation,
-                        )
-
-                        assistant_text = response.choices[0].message.content.strip()
-
-                        print("assistant:", assistant_text)
-                        if assistant_text:
-                            try:
-                                await ws.send_text(f"ASSISTANT: {assistant_text}")
-                            except Exception as e:
-                                print("failed to send ASSISTANT message (text):", repr(e))
-
-                        conversation.append({
-                            "role": "assistant",
-                            "content": assistant_text,
-                        })
+                        # Text messages are accepted but NOT answered live
+                        # Final answer will be produced by LangGraph on STOP
+                        pass
 
             # Handle binary audio data
             elif message.get("bytes") is not None:
@@ -134,8 +136,10 @@ async def websocket_handler(ws: WebSocket):
                     user_text = transcript.text.strip()
 
                     # ignore junk / silence transcripts
-                    if len(user_text) < 3 or user_text in {".", "..", "..."}:
+                    if is_junk(user_text) or user_text in {".", "..", "..."}:
                         continue
+
+                    final_transcript_parts.append(user_text)
 
                     print("user:", user_text)
                     try:
@@ -148,27 +152,61 @@ async def websocket_handler(ws: WebSocket):
                         "content": user_text,
                     })
 
-                    response = client.chat.completions.create(
-                        model="gpt-4o-mini",
-                        messages=conversation,
-                    )
-
-                    assistant_text = response.choices[0].message.content.strip()
-
-                    print("assistant:", assistant_text)
-                    if assistant_text:
-                        try:
-                            await ws.send_text(f"ASSISTANT: {assistant_text}")
-                        except Exception as e:
-                            print("failed to send ASSISTANT message:", repr(e))
-
-                    conversation.append({
-                        "role": "assistant",
-                        "content": assistant_text,
-                    })
+                    # Do NOT answer mid-audio
+                    # LangGraph agent will answer once after STOP
+                    pass
 
     except WebSocketDisconnect:
         print("client disconnected")
 
     finally:
+        full_text = " ".join(final_transcript_parts).strip()
+        if full_text:
+            try:
+                await ws.send_json({
+                    "type": "final_transcript",
+                    "text": full_text,
+                })
+
+                await ws.send_json({
+                    "type": "agent_start"
+                })
+
+                full_answer = []
+
+                for chunk in agent.stream(
+                    {"user_input": full_text},
+                    stream_mode="values",
+                ):
+                    # When streaming values, `chunk` *is* the state
+                    # We only care when the final answer appears
+
+                    token = chunk.get("answer") if isinstance(chunk, dict) else None
+                    if not token:
+                        continue
+
+                    # Normalize token to plain string
+                    if isinstance(token, dict):
+                        token = token.get("content") or ""
+                    elif not isinstance(token, str):
+                        token = str(token)
+
+                    if not token:
+                        continue
+
+                    full_answer.append(token)
+
+                    await ws.send_json({
+                        "type": "agent_token",
+                        "text": token,
+                    })
+
+                await ws.send_json({
+                    "type": "agent_done",
+                    "text": "".join(full_answer).strip(),
+                })
+
+            except Exception as e:
+                print("agent streaming failed:", repr(e))
+
         print("websocket closed cleanly")

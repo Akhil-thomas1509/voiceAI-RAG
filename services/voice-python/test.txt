@@ -1,0 +1,1 @@
+Pinecone is a vector database used for similarity search.

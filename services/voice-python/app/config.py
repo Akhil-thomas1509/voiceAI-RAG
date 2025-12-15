@@ -6,6 +6,8 @@ class Settings(BaseSettings):
     app_name: str = "voice-python-service"
     environment: str = "dev"
     openai_api_key: str = ""
+    pinecone_api_key: str = ""
+    pinecone_index: str = ""
 
     model_config = SettingsConfigDict(
         # Look for .env file in the services/voice-python directory

@@ -3,3 +3,7 @@ uvicorn
 websockets
 python-dotenv
 pydantic-settings
+openai
+pinecone
+numpy
+soundfile

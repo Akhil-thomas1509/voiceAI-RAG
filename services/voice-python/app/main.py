@@ -1,4 +1,4 @@
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI, WebSocket, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -6,7 +6,10 @@ from pathlib import Path
 
 from app.ws import websocket_handler
 from app.config import settings
-
+from app.ingest import ingest_text
+from app.retrieve import retrieve_context
+from app.answer import answer_with_context
+from app.agents import agent
 app = FastAPI(title=settings.app_name)
 
 app.add_middleware(
@@ -38,3 +41,32 @@ async def mic_test():
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
     await websocket_handler(ws)
+
+@app.post("/ingest")
+async def ingest(file: UploadFile = File(...)):
+    try:
+        content = await file.read()
+        text = content.decode("utf-8")
+
+        count = ingest_text(text, source=file.filename or "unknown")
+        return {"chunks_ingested": count, "status": "success"}
+    except Exception as e:
+        import traceback
+        error_details = traceback.format_exc()
+        print(f"Ingest error: {error_details}")
+        return {"error": str(e), "status": "error"}, 500
+
+@app.post("/retrieve")
+async def retrieve(query: str):
+    context = retrieve_context(query)
+    return {"context": context}
+
+@app.post("/answer")
+async def answer(query: str):
+    answer = answer_with_context(query)
+    return {"answer": answer}
+
+@app.post("/agent-answer")
+async def agent_answer(query: str):
+    result = agent.invoke({"user_input": query})
+    return {"answer": result["answer"]}      

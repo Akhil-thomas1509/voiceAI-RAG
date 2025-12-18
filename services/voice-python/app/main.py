@@ -42,11 +42,31 @@ async def mic_test():
 async def websocket_endpoint(ws: WebSocket):
     await websocket_handler(ws)
 
+def decode_text_with_fallback(content: bytes) -> str:
+    """Try to decode text with multiple encodings, with fallback to error handling."""
+    # List of encodings to try, in order of preference
+    encodings = ["utf-8", "utf-8-sig", "latin-1", "cp1252", "iso-8859-1"]
+    
+    # Try each encoding
+    for encoding in encodings:
+        try:
+            return content.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    
+    # If all encodings fail, try with error handling (replace invalid chars)
+    try:
+        return content.decode("utf-8", errors="replace")
+    except Exception:
+        # Last resort: decode as latin-1 (never fails, but may produce wrong chars)
+        return content.decode("latin-1", errors="replace")
+
+
 @app.post("/ingest")
 async def ingest(file: UploadFile = File(...)):
     try:
         content = await file.read()
-        text = content.decode("utf-8")
+        text = decode_text_with_fallback(content)
 
         count = ingest_text(text, source=file.filename or "unknown")
         return {"chunks_ingested": count, "status": "success"}

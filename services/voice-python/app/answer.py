@@ -1,14 +1,13 @@
 from openai import OpenAI
-from app.retrieve import retrieve_context
 from dotenv import load_dotenv
 from pathlib import Path
 import os
+
 env_path = Path(__file__).parent.parent / ".env"
 if env_path.exists():
     load_dotenv(env_path)
 
-# Get API key from settings (which loads from .env) or environment variable
-OPENAI_API_KEY =os.getenv("OPENAI_API_KEY")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
 if not OPENAI_API_KEY:
     raise RuntimeError(
@@ -23,18 +22,33 @@ If the answer is not in the context, say you do not know.
 Do not hallucinate.
 """
 
-def answer_with_context(query: str) -> str:
-    context = retrieve_context(query)
 
-    if not context.strip():
-        return "I do not know."
+def answer_with_context(query: str, context: str, chat_history: list[dict] | None = None) -> str:
+    messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
+
+    # Add short-term conversational memory (application-managed)
+    if chat_history:
+        for m in chat_history:
+            role = m.get("role")
+            content = m.get("content")
+            if role in ("user", "assistant") and isinstance(content, str) and content.strip():
+                messages.append({"role": role, "content": content})
+
+    # Current turn (grounded by retrieved context)
+    messages.append(
+        {
+            "role": "user",
+            "content": (
+                "Use the following context to answer the question.\n\n"
+                f"Context:\n{context}\n\n"
+                f"Question: {query}"
+            ),
+        }
+    )
 
     response = client.chat.completions.create(
         model="gpt-4o-mini",
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {query}"}
-        ],
+        messages=messages,
         temperature=0.2,
     )
 

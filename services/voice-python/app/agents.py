@@ -10,12 +10,45 @@ class AgentState(TypedDict, total=False):
     route: str
     retrieved_context: str
     answer: str
+    chat_history: List[dict]
+    use_memory: bool
+
+
+def _should_use_memory(user_input: str) -> bool:
+    """Heuristic gate: only inject chat history when the user likely refers to prior context."""
+    q = (user_input or "").strip().lower()
+    if not q:
+        return False
+
+    # Common conversational references that depend on prior turns
+    triggers = (
+        " he ", " she ", " they ", " him ", " her ", " them ",
+        " this ", " that ", " those ", " these ",
+        " earlier", " before", " previously", " last time", " above",
+        " continue", " go on", " more detail", " explain that", " expand",
+        " what about", " and then", " also", " as well",
+        " it ", " its ",
+    )
+
+    # Simple contains checks (pad with spaces to reduce false positives)
+    padded = f" {q} "
+    for t in triggers:
+        if t in padded:
+            return True
+
+    # Short follow-up questions often need memory
+    if len(q.split()) <= 4:
+        return True
+
+    return False
 
 
 def route(state: AgentState) -> AgentState:
-    # For now, always use RAG
-    # Later we can add intent classification
+    # Always use RAG for knowledge grounding
     state["route"] = "rag"
+
+    # Decide whether to inject per-session chat history
+    state["use_memory"] = _should_use_memory(state.get("user_input", ""))
     return state
 
 
@@ -26,7 +59,15 @@ def rag_node(state: AgentState) -> AgentState:
 
 
 def answer_node(state: AgentState) -> AgentState:
-    answer = answer_with_context(state["user_input"])
+    context = state.get("retrieved_context", "")
+    use_memory = bool(state.get("use_memory", False))
+    chat_history = state.get("chat_history") if use_memory else None
+
+    answer = answer_with_context(
+        query=state["user_input"],
+        context=context,
+        chat_history=chat_history,
+    )
     state["answer"] = answer
     return state
 

@@ -14,12 +14,47 @@
       white-space: pre-wrap;
       background: #fafafa;
     }
+    .panel {
+      border: 1px solid #ddd;
+      background: #fff;
+      padding: 12px;
+      border-radius: 8px;
+      margin-bottom: 16px;
+    }
+    .panel-title {
+      margin: 0 0 8px 0;
+      font-size: 16px;
+    }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .muted { color: #666; font-size: 12px; }
+    .status { margin-top: 8px; font-size: 13px; }
+    .status.ok { color: #137333; }
+    .status.err { color: #b3261e; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
   </style>
 </head>
 <body>
   <h2>Realtime Voice Test</h2>
-  <button id="start">Start Mic</button>
-  <button id="stop">Stop</button>
+
+  <div class="panel" id="kbPanel">
+    <h3 class="panel-title">Knowledge Base</h3>
+    <div class="row">
+      <label for="kbFile" class="muted">Select document to index</label>
+      <input id="kbFile" type="file" accept=".txt,.md,.pdf,.doc,.docx" />
+      <button id="kbUpload" aria-label="Upload document and index into knowledge base">Upload & Index</button>
+      <span class="muted">Uploads to /ingest and indexes into Pinecone</span>
+    </div>
+    <div id="kbStatus" class="status muted">No file indexed yet.</div>
+  </div>
+
+  <div class="panel" id="voicePanel">
+    <h3 class="panel-title">Voice Chat</h3>
+    <div class="row">
+      <button id="start">Start Mic</button>
+      <button id="stop">Stop</button>
+      <span class="muted">Press Stop to end your turn and get an answer</span>
+    </div>
+  </div>
 
   <div id="output"></div>
 
@@ -34,6 +69,60 @@
 
     const output = document.getElementById("output");
 
+    // --- Knowledge Base ingestion UI ---
+    const kbFile = document.getElementById("kbFile");
+    const kbUpload = document.getElementById("kbUpload");
+    const kbStatus = document.getElementById("kbStatus");
+
+    function setKbStatus(text, kind = "muted") {
+      kbStatus.textContent = text;
+      kbStatus.className = `status ${kind}`;
+    }
+
+    kbUpload.onclick = async () => {
+      try {
+        const file = kbFile.files && kbFile.files[0];
+        if (!file) {
+          setKbStatus("Please choose a file first.", "err");
+          return;
+        }
+
+        kbUpload.disabled = true;
+        setKbStatus(`Indexing: ${file.name} ...`, "muted");
+
+        const form = new FormData();
+        form.append("file", file);
+
+        const resp = await fetch("http://localhost:8001/ingest", {
+          method: "POST",
+          body: form,
+        });
+
+        if (!resp.ok) {
+          const txt = await resp.text();
+          setKbStatus(`Ingest failed (${resp.status}): ${txt}`, "err");
+          return;
+        }
+
+        // Backend may return JSON or plain text; handle both.
+        let msg = "Indexed successfully.";
+        const ct = resp.headers.get("content-type") || "";
+        if (ct.includes("application/json")) {
+          const data = await resp.json();
+          msg = data.message || data.status || msg;
+        } else {
+          const t = await resp.text();
+          if (t && t.trim().length) msg = t.trim();
+        }
+
+        setKbStatus(`✅ ${file.name}: ${msg}`, "ok");
+      } catch (e) {
+        setKbStatus(`Ingest error: ${e.message}`, "err");
+      } finally {
+        kbUpload.disabled = false;
+      }
+    };
+
     function log(msg) {
       output.textContent += msg + "\n";
       output.scrollTop = output.scrollHeight;
@@ -45,6 +134,57 @@
         await audioContext.resume();
       }
     }
+    function ensureWs() {
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+
+      ws = new WebSocket("ws://localhost:8001/ws");
+      ws.binaryType = "arraybuffer";
+
+      ws.onopen = () => log("[ws connected]");
+      ws.onerror = () => log("[ws error]");
+      ws.onclose = () => log("[ws closed]");
+
+      ws.onmessage = async (e) => {
+        // Handle binary audio from TTS
+        if (e.data instanceof ArrayBuffer) {
+          try {
+            if (!audioContext) return;
+            if (audioContext.state !== "running") {
+              await audioContext.resume();
+            }
+            const audioBuffer = await audioContext.decodeAudioData(e.data.slice(0));
+            const sourceNode = audioContext.createBufferSource();
+            sourceNode.buffer = audioBuffer;
+            sourceNode.connect(audioContext.destination);
+            sourceNode.start();
+          } catch (err) {
+            console.error("Failed to play TTS audio", err);
+          }
+          return;
+        }
+
+        let data;
+        try {
+          data = JSON.parse(e.data);
+        } catch {
+          log(e.data);
+          return;
+        }
+
+        if (data.type === "status") log(`[server] ${data.text}`);
+        if (data.type === "transcript") log(`user: ${data.text}`);
+        if (data.type === "final_transcript") log(`USER FINAL: ${data.text}`);
+        if (data.type === "agent_start") log("ASSISTANT:");
+        if (data.type === "agent_token") {
+          output.textContent += data.text;
+          output.scrollTop = output.scrollHeight;
+        }
+        if (data.type === "agent_answer") log(`ASSISTANT: ${data.text}`);
+        if (data.type === "agent_done") log("[assistant complete]");
+      };
+    }
 
     document.getElementById("start").onclick = async () => {
       if (isRunning) return;
@@ -53,64 +193,8 @@
 
       log("[starting]");
 
-      // WebSocket
-      ws = new WebSocket("ws://localhost:8001/ws");
-      ws.binaryType = "arraybuffer";
-
-      ws.onopen = () => log("[ws connected]");
-      ws.onmessage = (e) => {
-        let data;
-        try {
-          data = JSON.parse(e.data);
-        } catch {
-          // fallback for plain-text messages
-          log(e.data);
-          return;
-        }
-
-        if (data.type === "status") {
-          log(`[server] ${data.text}`);
-        }
-
-        if (data.type === "transcript") {
-          log(`user: ${data.text}`);
-        }
-
-        if (data.type === "final_transcript") {
-          log(`USER FINAL: ${data.text}`);
-        }
-        if (data.type === "agent_start") {
-          log("ASSISTANT:");
-        }
-
-        if (data.type === "agent_token") {
-          output.textContent += data.text;
-          output.scrollTop = output.scrollHeight;
-        }
-
-        if (data.type === "agent_done") {
-          output.textContent += "\n";
-          log("[assistant complete]");
-
-          // close socket only after streaming completes
-          if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.close(1000, "agent stream complete");
-            log("[websocket close() called after agent_done]");
-          }
-        }
-
-        if (data.type === "agent_answer") {
-          log(`ASSISTANT: ${data.text}`);
-
-          // Close websocket ONLY after agent response is received
-          if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.close(1000, "agent response complete");
-            log("[websocket close() called after agent_answer]");
-          }
-        }
-      };
-      ws.onerror = () => log("[ws error]");
-      ws.onclose = () => log("[ws closed]");
+      // WebSocket (reuse per-session)
+      ensureWs();
 
       // Audio
       audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 44100 });
@@ -118,6 +202,7 @@
 
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       source = audioContext.createMediaStreamSource(stream);
+      console.log("AudioContext state before play:", audioContext.state);
 
       processor = audioContext.createScriptProcessor(4096, 1, 1);
 
@@ -198,15 +283,13 @@
         log("[no websocket to send STOP]");
       }
 
-      // 4. Close audio context
-      if (audioContext && audioContext.state !== "closed") {
-        audioContext.close().then(() => {
-          log("[audio context closed]");
-        }).catch((e) => {
-          console.error("audio context close error:", e);
+      // 4. Ensure AudioContext is resumed for TTS playback (Safari requirement)
+      if (audioContext && audioContext.state !== "running") {
+        audioContext.resume().then(() => {
+          console.log("AudioContext resumed for TTS");
         });
-        audioContext = null;
       }
+      log("[audio context kept for TTS]");
 
       // 5. Do NOT close websocket here
       // The server will respond with agent_answer, and we close after that

@@ -24,7 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   
 - **Document ingestion API endpoint**
   - `POST /ingest` endpoint for uploading and processing text documents
-  - File upload support with UTF-8 text decoding
+  - Multi-encoding support: automatic detection and fallback for various text encodings (UTF-8, UTF-8-sig, Latin-1, CP1252, ISO-8859-1)
+  - Robust encoding fallback with error handling to prevent UnicodeDecodeError
   - Returns chunk count and ingestion status
   - Error handling with detailed traceback logging
   
@@ -44,8 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `answer.py` module for generating answers using retrieved context
   - System prompt enforcing context-only responses (no hallucination)
   - GPT-4o-mini integration with low temperature (0.2) for consistent responses
-  - Fallback response when no context is available
   - Context-aware question answering with retrieved knowledge
+  - Modular design: `answer_with_context()` accepts context as parameter for flexibility
+  - **Conversational memory**: Chat history support for multi-turn conversations
+  - **Context-aware prompts**: Improved message formatting with explicit context and question separation
   
 - **RAG API endpoints**
   - `POST /retrieve` endpoint for retrieving relevant context from vector store
@@ -79,6 +82,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - LangGraph streaming support using `agent.stream()` with `stream_mode="values"`
   - Progressive answer delivery: tokens sent as they're generated
   - Full answer aggregation and final delivery on completion
+  - **TTS response streaming**: Server generates GPT-4o-mini TTS audio from final agent answer and streams as binary audio frames over WebSocket
+  - **Multi-turn conversation support**: WebSocket connection persists across multiple turns
+  - **Chat history management**: Per-session conversation memory with configurable message limit (default: 12 messages, last 6 turns)
+  - **Transcript cleaning**: Advanced cleaning function removes boilerplate phrases (including Japanese), deduplicates consecutive lines, filters meaningful content, and selects best sentence
+  - **Turn-based processing**: Agent processing moved to main loop, buffers reset after each turn for seamless multi-turn conversations
   
 - **Web interface enhancements**
   - JSON message parsing for structured WebSocket communication
@@ -88,6 +96,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Deferred WebSocket closure: waits for agent streaming to complete before closing
   - Enhanced logging for agent workflow stages (start, streaming, completion)
   - Improved user experience with final transcript and streaming answer display
+  - **TTS playback**: Browser decodes and plays binary audio responses via existing `AudioContext`; audio context kept alive after stop to allow playback
+  - **Knowledge Base UI**: New panel for document upload and indexing with file selection, upload button, and status feedback
+  - **WebSocket connection reuse**: Connection persists across multiple turns using `ensureWs()` function
+  - **Improved UI organization**: Panel-based layout with styled sections for Knowledge Base and Voice Chat
+  - **File upload integration**: Direct integration with `/ingest` endpoint from web interface
 
 ### Changed
 - **Configuration management**
@@ -104,6 +117,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Removed real-time conversation responses during audio streaming
   - Responses now generated after STOP message or WebSocket disconnect
   - Improved transcript handling with accumulation and final aggregation
+  - **Multi-turn support**: WebSocket connection no longer closes after each turn, enabling continuous conversations
+  - **Turn-based architecture**: Processing happens in main loop when STOP is requested, allowing seamless turn transitions
   
 - **Message protocol**
   - Migrated from plain text to JSON-based message protocol
@@ -111,12 +126,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Enhanced error handling for message parsing
   - Backward compatibility with plain text messages
   - Streaming message types for progressive response delivery
+  - Added binary audio response over WebSocket for TTS output (agent final answer)
   
 - **Agent execution mode**
   - Changed from batch execution (`agent.invoke()`) to streaming execution (`agent.stream()`)
   - Stream mode: `values` for state-based streaming
   - Token extraction and normalization from agent state
   - Progressive answer building during streaming
+  
+- **RAG architecture refactoring**
+  - Refactored `answer_with_context()` to accept context as explicit parameter
+  - Agent now retrieves context in `rag_node` and passes it to `answer_node`
+  - Improved separation of concerns: retrieval and answer generation are decoupled
+  - Better state management: context stored in agent state and passed explicitly
+
+### Fixed
+- **Document ingestion encoding errors**
+  - Fixed `UnicodeDecodeError` when uploading files with non-UTF-8 encodings
+  - Added `decode_text_with_fallback()` function with multi-encoding support
+  - Automatic encoding detection with graceful fallback to error-tolerant decoding
+  - Handles UTF-8, UTF-8-sig (BOM), Latin-1, CP1252, and ISO-8859-1 encodings
+  - Prevents ingestion failures due to encoding mismatches
 
 ---
 
